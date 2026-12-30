@@ -6,6 +6,9 @@ from flask_socketio import SocketIO, emit, disconnect
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 # ------------------ CONFIG ------------------
 
@@ -145,18 +148,44 @@ def profile():
         return redirect(url_for("login"))
 
     user = User.query.filter_by(username=session["username"]).first()
+    if not user:
+        session.pop("username", None)
+        return redirect(url_for("login"))
 
     if request.method == "POST":
-        user.bio = request.form.get("bio")
-        user.email = request.form.get("email")
+        user.bio = request.form.get("bio", "").strip()[:500]
+
+        email = request.form.get("email", "").strip()
+        if email:
+            existing = User.query.filter(User.email == email, User.id != user.id).first()
+            if existing:
+                flash("Email is already in use", "danger")
+                return redirect(url_for("profile"))
+            user.email = email
+        else:
+            user.email = None
+
         file = request.files.get("avatar")
-        if file and allowed_file(file.filename):
-            filename = f'{uuid.uuid4().hex}_{secure_filename(file.filename)}'
-            filepath = os.path.join(app.config["UPLOAD_FOLDER"], filename)
-            file.save(filepath)
-            user.avatar = filename
-        db.session.commit()
-        flash("Profile updated!", "success")
+        if file and file.filename:
+            if allowed_file(file.filename):
+                filename = f"{uuid.uuid4().hex}_{secure_filename(file.filename)}"
+                filepath = os.path.join(app.config["UPLOAD_FOLDER"], filename)
+                file.save(filepath)
+                if user.avatar:
+                    old = os.path.join(app.config["UPLOAD_FOLDER"], user.avatar)
+                    if os.path.exists(old):
+                        os.remove(old)
+                user.avatar = filename
+            else:
+                flash("File type not allowed", "danger")
+                return redirect(url_for("profile"))
+
+        try:
+            db.session.commit()
+            flash("Profile updated!", "success")
+        except Exception:
+            db.session.rollback()
+            flash("Error updating profile", "danger")
         return redirect(url_for("profile"))
 
     return render_template("profile.html", user=user)
@@ -351,6 +380,13 @@ def handle_file_message(data):
         print(f"Error handling file: {e}")
 
 # ------------------ RUN ------------------
+
+from werkzeug.exceptions import RequestEntityTooLarge
+
+@app.errorhandler(RequestEntityTooLarge)
+def too_large(e):
+    flash("File too large (max 5MB)", "danger")
+    return redirect(url_for("profile"))
 
 if __name__ == "__main__":
     socketio.run(app, host="0.0.0.0", port=5000, debug=False)
